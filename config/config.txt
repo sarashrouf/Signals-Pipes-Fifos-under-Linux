@@ -1,0 +1,7 @@
+teamA_members=4
+teamB_members=4
+pieces_count=10
+wins_required=2
+min_delay_ms=100
+max_delay_ms=500
+delay_increase_ms=20
