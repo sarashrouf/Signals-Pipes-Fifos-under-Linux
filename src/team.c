@@ -6,6 +6,7 @@
 
 #include "../include/common.h"
 #include "../include/team.h"
+#include "../include/ipc.h"
 
 static void apply_delay(Config config, int fatigue_level) {
     int min = config.min_delay_ms;
@@ -86,7 +87,7 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
     }
 
     // Create one process for each team member.
-    pid_t member_pids[members_count];
+    
     member_count_global = members_count;
     for (int i = 0; i < members_count; i++) {
         pid_t pid = fork();
@@ -95,8 +96,11 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
             perror("fork failed");
             exit(1);
         }
-        member_pids[i] = pid;
-        member_pids_global[i] = pid;
+            if (pid > 0) {
+            
+            member_pids_global[i] = pid;
+        }
+
 
         // Child process: this represents one team member.
         if (pid == 0) {
@@ -149,10 +153,10 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     printf("Team %c - Source selected piece %d\n", team_name, piece);
 
                     // Send the piece to member 1.
-                    write(forward[0][1], &msg, sizeof(msg));
+                    safe_write(forward[0][1], &msg, sizeof(msg));
 
                     // Wait for the result coming back from the sink through backward pipes.
-                    read(backward[0][0], &msg, sizeof(msg));
+                    safe_read(backward[0][0], &msg, sizeof(msg));
 
                     // If the sink accepted the piece, mark it as placed.
                     if (msg.status == SUCCESS) {
@@ -175,7 +179,7 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
 
                 // After all pieces are placed, send a STOP message to stop other members.
                 msg.type = MSG_STOP;
-                write(forward[0][1], &msg, sizeof(msg));
+                safe_write(forward[0][1], &msg, sizeof(msg));
                 // Close source communication channels after sending STOP.
                 close(forward[0][1]);
                 close(backward[0][0]);
@@ -183,7 +187,7 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                 printf("Team %c finished all pieces!\n", team_name);
 
                 // Notify the round manager that this team finished first.
-                write(result_fd, &team_id, sizeof(team_id));
+                safe_write(result_fd, &team_id, sizeof(team_id));
             }
 
              // ================= SINK =================
@@ -192,7 +196,7 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
 
                 while (1) {
                     // Receive a piece from the previous member.
-                    read(forward[i - 1][0], &msg, sizeof(msg));
+                    safe_read(forward[i - 1][0], &msg, sizeof(msg));
 
                     // Stop when a STOP message is received.
                     if (msg.type == MSG_STOP) {
@@ -217,7 +221,7 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
 
                     // Send the result back toward the source.
                     msg.direction = BACKWARD;
-                    write(backward[i - 1][1], &msg, sizeof(msg));
+                    safe_write(backward[i - 1][1], &msg, sizeof(msg));
                 }
 
                 // Close sink communication channels before exiting.
@@ -229,11 +233,11 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
             else {
                 while (1) {
                     // Receive a piece from the previous member.
-                    read(forward[i - 1][0], &msg, sizeof(msg));
+                    safe_read(forward[i - 1][0], &msg, sizeof(msg));
 
                     // If STOP message arrives, forward it and exit.
                     if (msg.type == MSG_STOP) {
-                        write(forward[i][1], &msg, sizeof(msg));
+                        safe_write(forward[i][1], &msg, sizeof(msg));
                         // Close middle member communication channels on STOP.
                         close(forward[i - 1][0]);
                         close(forward[i][1]);
@@ -248,16 +252,16 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                            team_name, i, msg.piece_id);
 
                     // Pass the piece to the next member.
-                    write(forward[i][1], &msg, sizeof(msg));
+                    safe_write(forward[i][1], &msg, sizeof(msg));
 
                     // Wait for the result coming back from the next member.
-                    read(backward[i][0], &msg, sizeof(msg));
+                    safe_read(backward[i][0], &msg, sizeof(msg));
 
                     printf("Team %c - Member %d passed result back for piece %d\n",
                            team_name, i, msg.piece_id);
 
                     // Pass the result back to the previous member.
-                    write(backward[i - 1][1], &msg, sizeof(msg));
+                    safe_write(backward[i - 1][1], &msg, sizeof(msg));
                 }
             }
 
@@ -265,6 +269,14 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
             exit(0);
         }
     }
+
+    // Parent team manager closes all pipe ends after creating member processes.
+        for (int j = 0; j < members_count - 1; j++) {
+            close(forward[j][0]);
+            close(forward[j][1]);
+            close(backward[j][0]);
+            close(backward[j][1]);
+        }
 
     for (int i = 0; i < members_count; i++) {
     wait(NULL);

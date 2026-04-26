@@ -7,6 +7,7 @@
 
 #include "../include/common.h"
 #include "../include/team.h"
+#include "../include/ipc.h"
 
 
 
@@ -92,7 +93,7 @@ int run_round(Config config, int round_number) {
     close(result_pipe[1]);
 
     int winner;
-    read(result_pipe[0], &winner, sizeof(winner));
+    safe_read(result_pipe[0], &winner, sizeof(winner));
 
     printf("\n Round %d winner: Team %c\n",
            round_number,
