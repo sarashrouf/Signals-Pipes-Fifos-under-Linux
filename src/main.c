@@ -6,14 +6,9 @@
 #include <signal.h> // for signal handling
 
 #include "../include/common.h"
+#include "../include/team.h"
 
 
-// This function is called when a process receives SIGTERM.It allows the process to exit cleanly instead of stopping suddenly.
-
-void handle_sigterm(int sig) {
-    printf("Process %d received SIGTERM. Cleaning up and exiting...\n", getpid());
-    exit(0);
-}
 
 /*************************************************************************** */
 
@@ -45,183 +40,8 @@ void load_config(const char *filename, Config *config) {
 
     fclose(file);
 }
-/*************************************************************************** */
 
-// Creates all members of one team as child processes.
-// Each member communicates with the next/previous member using pipes.
 
-/************************************************************************** */
-void create_team_with_pipes(int team_id, int members_count, int pieces_count, int result_fd) {
-
-    // forward[i] connects member i to member i+1
-    int forward[members_count - 1][2];
-
-    // backward[i] connects member i+1 back to member i
-    int backward[members_count - 1][2];
-
-    // Create forward and backward pipes between each pair of neighboring members.
-    for (int i = 0; i < members_count - 1; i++) {
-        if (pipe(forward[i]) == -1 || pipe(backward[i]) == -1) {
-            perror("pipe failed");
-            exit(1);
-        }
-    }
-
-    // Create one process for each team member.
-    for (int i = 0; i < members_count; i++) {
-        pid_t pid = fork();
-
-        if (pid < 0) {
-            perror("fork failed");
-            exit(1);
-        }
-
-        // Child process: this represents one team member.
-        if (pid == 0) {
-            char team_name = team_id == TEAM_A ? 'A' : 'B';
-            Message msg;
-
-            // Register clean termination handler.
-            signal(SIGTERM, handle_sigterm);
-
-            // Use process ID as random seed so each process gets different random values.
-            srand(getpid());
-
-              // ================= SOURCE =================
-            if (i == 0) {
-
-                // placed[piece] = 1 means this piece was successfully placed in the house.
-                int placed[pieces_count + 1];
-
-                // Initialize all pieces as not placed.
-                for (int p = 0; p <= pieces_count; p++) {
-                    placed[p] = 0;
-                }
-
-                int completed = 0;       // Number of successfully placed pieces
-                int blocked_piece = -1;  // A failed piece that cannot be chosen immediately again
-
-                // Keep trying until all furniture pieces are placed successfully.
-                while (completed < pieces_count) {
-                    int piece;
-
-                    // Select a random piece that is not placed and not temporarily blocked.
-                    do {
-                        piece = (rand() % pieces_count) + 1;
-                    } while (placed[piece] || piece == blocked_piece);
-
-                    // Prepare a message containing the selected piece.
-                    msg.type = MSG_PIECE;
-                    msg.piece_id = piece;
-                    msg.direction = FORWARD;
-                    msg.team_id = team_id;
-                    msg.round = 1;
-                    msg.status = FAILED;
-
-                    printf("Team %c - Source selected piece %d\n", team_name, piece);
-
-                    // Send the piece to member 1.
-                    write(forward[0][1], &msg, sizeof(msg));
-
-                    // Wait for the result coming back from the sink through backward pipes.
-                    read(backward[0][0], &msg, sizeof(msg));
-
-                    // If the sink accepted the piece, mark it as placed.
-                    if (msg.status == SUCCESS) {
-                        printf("Team %c - Source got SUCCESS for piece %d\n",
-                               team_name, msg.piece_id);
-
-                        placed[msg.piece_id] = 1;
-                        completed++;
-                        blocked_piece = -1;
-                    }
-
-                    // If the sink rejected the piece, block it temporarily.
-                    else {
-                        printf("Team %c - Source got FAILED for piece %d\n",
-                               team_name, msg.piece_id);
-
-                        blocked_piece = msg.piece_id;
-                    }
-                }
-
-                // After all pieces are placed, send a STOP message to stop other members.
-                msg.type = MSG_STOP;
-                write(forward[0][1], &msg, sizeof(msg));
-
-                printf("Team %c finished all pieces!\n", team_name);
-
-                // Notify the round manager that this team finished first.
-                write(result_fd, &team_id, sizeof(team_id));
-            }
-
-             // ================= SINK =================
-            else if (i == members_count - 1) {
-                int expected_piece = 1;
-
-                while (1) {
-                    // Receive a piece from the previous member.
-                    read(forward[i - 1][0], &msg, sizeof(msg));
-
-                    // Stop when a STOP message is received.
-                    if (msg.type == MSG_STOP) {
-                        break;
-                    }
-
-                    printf("Team %c - Sink received piece %d, expected %d\n",
-                           team_name, msg.piece_id, expected_piece);
-
-                    // If the piece is in the correct order, accept it.
-                    if (msg.piece_id == expected_piece) {
-                        msg.status = SUCCESS;
-                        expected_piece++;
-                    }
-
-                    // Otherwise, reject it.
-                    else {
-                        msg.status = FAILED;
-                    }
-
-                    // Send the result back toward the source.
-                    msg.direction = BACKWARD;
-                    write(backward[i - 1][1], &msg, sizeof(msg));
-                }
-            }
-
-            // ================= MIDDLE MEMBERS =================
-            else {
-                while (1) {
-                    // Receive a piece from the previous member.
-                    read(forward[i - 1][0], &msg, sizeof(msg));
-
-                    // If STOP message arrives, forward it and exit.
-                    if (msg.type == MSG_STOP) {
-                        write(forward[i][1], &msg, sizeof(msg));
-                        break;
-                    }
-
-                    printf("Team %c - Member %d passed piece %d forward\n",
-                           team_name, i, msg.piece_id);
-
-                    // Pass the piece to the next member.
-                    write(forward[i][1], &msg, sizeof(msg));
-
-                    // Wait for the result coming back from the next member.
-                    read(backward[i][0], &msg, sizeof(msg));
-
-                    printf("Team %c - Member %d passed result back for piece %d\n",
-                           team_name, i, msg.piece_id);
-
-                    // Pass the result back to the previous member.
-                    write(backward[i - 1][1], &msg, sizeof(msg));
-                }
-            }
-
-            // End this member process.
-            exit(0);
-        }
-    }
-}
 /******************************************************************************************/
 // Runs one complete round.
 // It starts Team A and Team B at the same time and returns the winning team.
@@ -245,7 +65,7 @@ int run_round(Config config, int round_number) {
         signal(SIGTERM, handle_sigterm);
         close(result_pipe[0]);//// Team manager writes to result_pipe, so it closes the read end.
         // Create all Team A member processes
-        create_team_with_pipes(TEAM_A, config.teamA_members, config.pieces_count, result_pipe[1]);  
+        create_team_with_pipes(TEAM_A, config.teamA_members, config, result_pipe[1]);  
             // Wait for Team A members to finish.
         for (int i = 0; i < config.teamA_members; i++) {
             wait(NULL);
@@ -260,7 +80,7 @@ int run_round(Config config, int round_number) {
     if (teamB_manager == 0) {
         signal(SIGTERM, handle_sigterm);
         close(result_pipe[0]);
-        create_team_with_pipes(TEAM_B, config.teamB_members, config.pieces_count, result_pipe[1]);
+        create_team_with_pipes(TEAM_B, config.teamB_members, config, result_pipe[1]);
 
         for (int i = 0; i < config.teamB_members; i++) {
             wait(NULL);
