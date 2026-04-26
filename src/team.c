@@ -7,6 +7,15 @@
 #include "../include/common.h"
 #include "../include/team.h"
 
+static void apply_delay(Config config, int fatigue_level) {
+    int min = config.min_delay_ms;
+    int max = config.max_delay_ms + (fatigue_level * config.delay_increase_ms);
+
+    int delay_ms = min + rand() % (max - min + 1);
+
+    usleep(delay_ms * 1000);
+}
+
 // This function is called when a process receives SIGTERM.It allows the process to exit cleanly instead of stopping suddenly.
 
 static pid_t member_pids_global[100];
@@ -21,6 +30,35 @@ void handle_sigterm(int sig) {
     }
 
     exit(0);
+}
+
+// Closes all pipe ends that this specific team member does not use.
+// This prevents deadlocks, resource leaks, and accidental extra open descriptors.
+
+static void close_unused_pipes(
+    int member_index,
+    int members_count,
+    int forward[][2],
+    int backward[][2]
+) {
+    for (int j = 0; j < members_count - 1; j++) {
+
+        // forward[j]: member j writes, member j+1 reads
+        if (member_index != j) {
+            close(forward[j][1]);
+        }
+        if (member_index != j + 1) {
+            close(forward[j][0]);
+        }
+
+        // backward[j]: member j+1 writes, member j reads
+        if (member_index != j + 1) {
+            close(backward[j][1]);
+        }
+        if (member_index != j) {
+            close(backward[j][0]);
+        }
+    }
 }
 
 /*************************************************************************** */
@@ -70,6 +108,9 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
 
             // Use process ID as random seed so each process gets different random values.
             srand(getpid());
+            int fatigue_level = 0;
+            // Close all unnecessary pipe ends for this specific member process.
+            close_unused_pipes(i, members_count, forward, backward);
 
               // ================= SOURCE =================
             if (i == 0) {
@@ -87,6 +128,9 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
 
                 // Keep trying until all furniture pieces are placed successfully.
                 while (completed < pieces_count) {
+
+                    apply_delay(config, fatigue_level);
+                    fatigue_level++;
                     int piece;
 
                     // Select a random piece that is not placed and not temporarily blocked.
@@ -132,6 +176,9 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                 // After all pieces are placed, send a STOP message to stop other members.
                 msg.type = MSG_STOP;
                 write(forward[0][1], &msg, sizeof(msg));
+                // Close source communication channels after sending STOP.
+                close(forward[0][1]);
+                close(backward[0][0]);
 
                 printf("Team %c finished all pieces!\n", team_name);
 
@@ -151,6 +198,8 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     if (msg.type == MSG_STOP) {
                         break;
                     }
+                    apply_delay(config, fatigue_level);
+                    fatigue_level++;
 
                     printf("Team %c - Sink received piece %d, expected %d\n",
                            team_name, msg.piece_id, expected_piece);
@@ -170,6 +219,10 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     msg.direction = BACKWARD;
                     write(backward[i - 1][1], &msg, sizeof(msg));
                 }
+
+                // Close sink communication channels before exiting.
+                close(forward[i - 1][0]);
+                close(backward[i - 1][1]);
             }
 
             // ================= MIDDLE MEMBERS =================
@@ -181,8 +234,15 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     // If STOP message arrives, forward it and exit.
                     if (msg.type == MSG_STOP) {
                         write(forward[i][1], &msg, sizeof(msg));
+                        // Close middle member communication channels on STOP.
+                        close(forward[i - 1][0]);
+                        close(forward[i][1]);
+                        close(backward[i][0]);
+                        close(backward[i - 1][1]);
                         break;
                     }
+                    apply_delay(config, fatigue_level);
+                    fatigue_level++;
 
                     printf("Team %c - Member %d passed piece %d forward\n",
                            team_name, i, msg.piece_id);
