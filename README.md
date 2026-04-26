@@ -1,94 +1,289 @@
-#  Home Furnishing Simulation using Processes, Pipes & Signals
+````md
+# Home Furnishing Simulation using Processes, Pipes & Signals
 
 ## Project Overview
 
-This project simulates a competition between two teams trying to furnish their houses using Linux inter-process communication techniques.
+This project simulates a competitive home furnishing game between two teams using Linux system programming concepts including:
 
-Each team consists of multiple members (processes) arranged in a pipeline. Furniture pieces are passed from one member to another until they reach the house (sink).
+- Processes (`fork`)
+- Pipes (forward & backward communication)
+- Signals (`SIGTERM`)
+- Configuration files
+- Inter-process synchronization
 
+Each team works in parallel to furnish its house by sending furniture pieces through a chain of team members (processes).  
 The first team to correctly place all furniture pieces in order wins the round.
 
 
+
+## How the System Works
+
+### Team Structure
+
+Each team consists of multiple processes:
+
+- **Source Member (First Process):**
+  - Randomly selects furniture pieces
+  - Sends pieces through the team pipeline
+  - Tracks placed pieces
+  - Retries failed pieces
+
+- **Middle Members:**
+  - Forward pieces to the next member
+  - Return results backward
+
+- **Sink Member (Last Process):**
+  - Validates furniture order
+  - Accepts only the expected piece
+  - Returns SUCCESS / FAILED
+
 ---
 
-##  How the System Works
+## Flow of Furniture Pieces
 
-###  Team Structure
-
-Each team has:
-
-- Source member (first process)
-- Middle members
-- Sink member (last process)
-
----
-
-### 🔄 Flow of Furniture Pieces
+```txt
 Source → Member → Member → ... → Sink
-↑
-↓
-(Backward result)
-
---- 
-
-
-###  Furniture Logic
-
-- Pieces are numbered (1 → N)
-- Sink expects pieces in order
-- If correct → SUCCESS
-- If incorrect → FAILED (sent back)
+  ↑                              ↓
+  ← ← ← ← Backward Result ← ← ← ←
+````
 
 ---
 
-###  Round Logic
+## Furniture Placement Logic
 
-- Both teams run in parallel
-- First team to complete all pieces wins
-- Winner is sent to the parent using a pipe
+* Furniture pieces are numbered from `1 → N`
+* Sink expects pieces in ascending order
+* If the correct piece arrives:
+
+  * `SUCCESS`
+  * Piece is placed permanently
+* If incorrect:
+
+  * `FAILED`
+  * Piece is returned to source for retry
 
 ---
 
-###  Game Logic
+## Fatigue & Delay System
 
-- The game runs multiple rounds
-- Score is updated after each round
-- The game stops when a team reaches `wins_required`
+To simulate realistic team performance:
+
+* Each member has a delay before acting
+* Delay increases gradually using fatigue
+* Configurable parameters:
+
+  * `min_delay_ms`
+  * `max_delay_ms`
+  * `delay_increase_ms`
+
+This creates dynamic race conditions between teams.
 
 ---
 
-##  Project Structure
+## Round Logic
+
+* Both teams compete simultaneously
+* Team processes run in parallel
+* First team to complete all furniture placement wins
+* Winner is sent to the parent process using a result pipe
+* Losing team is terminated using `SIGTERM`
+
+---
+
+## Game Logic
+
+* Game runs across multiple rounds
+* Score updates after each round
+* Full reset occurs:
+
+  * Furniture returned
+  * Sink expected piece reset
+* Game ends when one team reaches:
+
+```txt
+wins_required
+```
+
+---
+
+## Process Communication
+
+### Pipes Used
+
+### Forward Pipes:
+
+* Pass furniture from source → sink
+
+### Backward Pipes:
+
+* Return SUCCESS / FAILED from sink → source
+
+---
+
+## Signal Handling
+
+### `SIGTERM`
+
+Used for:
+
+* Clean process shutdown
+* Stopping losing team after round ends
+* Preventing orphan processes
+
+---
+
+## Safety Features Implemented
+
+### Safe IPC Functions
+
+Custom wrappers:
+
+* `safe_read()`
+* `safe_write()`
+
+Purpose:
+
+* Prevent partial reads/writes
+* Improve IPC reliability
+
+---
+
+### Pipe Cleanup
+
+* Unused pipe ends are closed in each process
+* Prevents:
+
+  * Deadlocks
+  * Resource leaks
+  * Hanging reads
+
+---
+
+## Project Structure
+
+```txt
 furnishing_project/
 │
 ├── src/
-│ └── main.c
+│   ├── main.c
+│   ├── team.c
+│   └── ipc.c
 │
 ├── include/
-│ └── common.h
+│   ├── common.h
+│   ├── team.h
+│   └── ipc.h
 │
 ├── config/
-│ └── config.txt
-
+│   └── config.txt
+│
+└── README.md
+```
 
 ---
 
-##  How to Run
+## Configuration File Example
+
+```txt
+team_size=4
+pieces_count=10
+wins_required=2
+min_delay_ms=100
+max_delay_ms=500
+delay_increase_ms=50
+```
+
+---
+
+## How to Compile & Run
 
 ```bash
-gcc src/main.c -o furnishing
+gcc src/main.c src/team.c src/ipc.c -o furnishing
 ./furnishing config/config.txt
+```
 
+---
 
-👩‍💻 What Has Been Implemented (Sara's Work)
-✅ Core Features
-Reading configuration file
-Creating processes for both teams
-Implementing forward & backward pipes
-Source behavior (random selection + retry logic)
-Sink behavior (order validation)
-Middle members forwarding logic
-Round system implementation
-Winner detection using pipe
-Score tracking
-Reset between rounds
-Clean termination using signals
+## Features Implemented So Far
+
+### Core System
+
+* Configuration file parsing
+* Multi-process team creation
+* Team A vs Team B parallel execution
+* Forward & backward pipes
+* Source logic
+* Middle member forwarding
+* Sink validation logic
+* Multi-round competition
+* Score tracking
+* Final winner detection
+
+---
+
+### IPC & Stability Improvements
+
+* `safe_read()` / `safe_write()`
+* Pipe descriptor cleanup
+* Deadlock prevention
+* SIGTERM clean termination
+* Fatigue delay system
+* Stable round reset
+* Full debugging and execution testing
+
+---
+
+## Contributors Progress
+
+### Sara's Work
+
+* Core architecture
+* Config parsing
+* Main round manager
+* Initial team structure
+* Base competition system
+
+### Additional System Improvements
+
+* IPC safety layer
+* Team synchronization improvements
+* Pipe cleanup
+* Signal handling enhancements
+* Runtime stability fixes
+* Multi-round execution debugging
+
+---
+
+## Current Status
+
+### Completed:
+
+* Full simulation logic
+* Stable multi-round execution
+* Process synchronization
+* Safe communication
+* Configurable gameplay
+
+### Potential Future Enhancements:
+
+* FIFO integration (optional)
+* OpenGL visualization
+* Advanced signal types (`SIGUSR1`, `SIGUSR2`)
+* Performance analytics
+
+---
+
+## Educational Concepts Covered
+
+This project demonstrates:
+
+* Linux Process Management
+* Inter-Process Communication (IPC)
+* Pipes
+* Signals
+* Synchronization
+* Resource Management
+* Parallel Competition Simulation
+
+```
+```
