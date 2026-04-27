@@ -107,7 +107,13 @@ wins_required
 ---
 
 ## Process Communication
+### FIFO Communication
 
+* Used FIFO (`/tmp/furnishing_fifo`) to send external event messages
+* Reports:
+  * Round winners
+  * Final winner
+* Enables external monitoring of the system
 ### Pipes Used
 
 ### Forward Pipes:
@@ -122,7 +128,11 @@ wins_required
 
 ## Signal Handling
 
-### `SIGTERM`
+### Signals Used
+
+* `SIGTERM` → clean process termination
+* `SIGUSR1` → start of a new round
+* `SIGUSR2` → round reset synchronization
 
 Used for:
 
@@ -266,7 +276,6 @@ gcc src/main.c src/team.c src/ipc.c -o furnishing
 
 ### Potential Future Enhancements:
 
-* FIFO integration (optional)
 * OpenGL visualization
 * Advanced signal types (`SIGUSR1`, `SIGUSR2`)
 * Performance analytics
@@ -284,6 +293,31 @@ This project demonstrates:
 * Synchronization
 * Resource Management
 * Parallel Competition Simulation
+---
+### Donia's Work (IPC, Signals & FIFO)
 
+* Implemented a complete IPC abstraction layer in `ipc.c` and `ipc.h`
+* Added safe communication functions:
+  * `safe_read()`
+  * `safe_write()`
+* Implemented FIFO support:
+  * `create_fifo()`
+  * `open_fifo_read()`
+  * `open_fifo_write()`
+  * `remove_fifo()`
+* Integrated FIFO with the main process to send:
+  * Round winners
+  * Final winner
+* Implemented signal handling system:
+  * `SIGUSR1` → start round
+  * `SIGUSR2` → reset round
+  * `SIGTERM` → clean termination
+* Added signal handlers and flags for synchronization
+* Added pipe helper functions:
+  * `create_pipe()`
+  * `close_pipe()`
+* Improved modularity by separating IPC logic from team logic
+* Verified FIFO output using `/tmp/furnishing_fifo`
 ```
+
 ```

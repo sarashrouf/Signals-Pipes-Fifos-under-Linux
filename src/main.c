@@ -11,6 +11,7 @@
 
 
 
+
 /*************************************************************************** */
 
 void load_config(const char *filename, Config *config) {
@@ -119,48 +120,91 @@ void reset_round_state(int round_number) {
 /********************************************************************************************* */
 // The program must receive the config file path as an argument.
 int main(int argc, char *argv[]) {
+     setup_signal_handlers(); 
     if (argc != 2) {
         printf("Usage: %s config/config.txt\n", argv[0]);
         return 1;
     }
 
+    const char *fifo_path = "/tmp/furnishing_fifo";
+    create_fifo(fifo_path);
+
+    int fifo_fd = open_fifo_write(fifo_path);
+
     Config config;
-    load_config(argv[1], &config);// Load simulation settings from the config file.
+    load_config(argv[1], &config);
 
     int teamA_wins = 0;
     int teamB_wins = 0;
     int round = 1;
 
-    // Keep running rounds until one team reaches wins_required.
-    while (teamA_wins < config.wins_required &&
-           teamB_wins < config.wins_required) {
+   while (teamA_wins < config.wins_required &&
+       teamB_wins < config.wins_required) {
 
-        reset_round_state(round);// Reset round state before starting a new round.
+    start_flag = 0;
+    kill(getpid(), SIGUSR1);
+    while (!start_flag);
 
-        int winner = run_round(config, round);// Run one round and get the winner.
+    reset_round_state(round);
 
-        // Update score.
-        if (winner == TEAM_A) {
-            teamA_wins++;
-        } else {
-            teamB_wins++;
-        }
+   int winner = run_round(config, round);
 
-        printf("Score: Team A = %d | Team B = %d\n",
-               teamA_wins, teamB_wins);
+/* 🔥 SEND ROUND WINNER TO FIFO */
+if (fifo_fd != -1) {
+    char round_msg[100];
 
-        round++;
+    if (winner == TEAM_A) {
+        snprintf(round_msg, sizeof(round_msg),
+                 "Round %d Winner: Team A\n", round);
+    } else {
+        snprintf(round_msg, sizeof(round_msg),
+                 "Round %d Winner: Team B\n", round);
     }
+
+    safe_write(fifo_fd, round_msg, strlen(round_msg));
+}
+
+    reset_flag = 0;
+    kill(getpid(), SIGUSR2);
+    while (!reset_flag);
+
+    if (winner == TEAM_A) {
+        teamA_wins++;
+    } else {
+        teamB_wins++;
+    }
+
+    printf("Score: Team A = %d | Team B = %d\n",
+           teamA_wins, teamB_wins);
+
+    round++;
+}
 
     printf("\n====================================\n");
 
-    if (teamA_wins == config.wins_required) {
-        printf(" Final Winner: Team A\n");
-    } else {
-        printf(" Final Winner: Team B\n");
+    char final_winner;
+
+if (teamA_wins == config.wins_required) {
+    final_winner = 'A';
+    printf(" Final Winner: Team A\n");
+} else {
+    final_winner = 'B';
+    printf(" Final Winner: Team B\n");
+}
+
+if (fifo_fd != -1) {
+    char msg[100];
+    snprintf(msg, sizeof(msg), "Final Winner: Team %c\n", final_winner);
+    safe_write(fifo_fd, msg, strlen(msg));
+    printf("FIFO message sent: Final Winner Team %c\n", final_winner);
+}
+    printf("====================================\n");
+
+    if (fifo_fd != -1) {
+        close(fifo_fd);
     }
 
-    printf("====================================\n");
+    remove_fifo(fifo_path);
 
     return 0;
 }
