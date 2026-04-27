@@ -276,7 +276,6 @@ gcc src/main.c src/team.c src/ipc.c -o furnishing
 
 ### Potential Future Enhancements:
 
-* FIFO integration (optional)
 * OpenGL visualization
 * Advanced signal types (`SIGUSR1`, `SIGUSR2`)
 * Performance analytics
