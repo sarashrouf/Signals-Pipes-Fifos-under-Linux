@@ -294,8 +294,7 @@ This project demonstrates:
 * Synchronization
 * Resource Management
 * Parallel Competition Simulation
-
-```
+---
 ### Donia's Work (IPC, Signals & FIFO)
 
 * Implemented a complete IPC abstraction layer in `ipc.c` and `ipc.h`
@@ -320,4 +319,6 @@ This project demonstrates:
   * `close_pipe()`
 * Improved modularity by separating IPC logic from team logic
 * Verified FIFO output using `/tmp/furnishing_fifo`
+```
+
 ```
