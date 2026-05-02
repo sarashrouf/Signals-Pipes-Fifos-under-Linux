@@ -3,18 +3,119 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <stdarg.h>
+#include <string.h>
 
 #include "../include/common.h"
 #include "../include/team.h"
 #include "../include/ipc.h"
 
-static void apply_delay(Config config, int fatigue_level) {
-    int min = config.min_delay_ms;
-    int max = config.max_delay_ms + (fatigue_level * config.delay_increase_ms);
+typedef struct {
+    int base_ms;
+    int tiredness_ms;
+    int effective_ms;
+} DelayInfo;
 
-    int delay_ms = min + rand() % (max - min + 1);
+static void send_event(int event_fd, const char *format, ...) {
+    if (event_fd == -1) {
+        return;
+    }
 
-    usleep(delay_ms * 1000);
+    char message[256];
+    va_list args;
+    va_start(args, format);
+    int written = vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+
+    if (written <= 0) {
+        return;
+    }
+
+    size_t length = (written < (int)sizeof(message)) ? (size_t)written : sizeof(message) - 1;
+    safe_write(event_fd, message, length);
+}
+
+static void send_visual_event(
+    int event_fd,
+    int round_number,
+    char team_name,
+    int serial_number,
+    int from_member,
+    int to_member,
+    const char *direction,
+    const char *status,
+    int placed_count,
+    DelayInfo delay,
+    const char *message
+) {
+    send_event(event_fd,
+               "VIS|%d|%c|%d|%d|%d|%s|%s|%d|%d|%d|%d|%s\n",
+               round_number,
+               team_name,
+               serial_number,
+               from_member,
+               to_member,
+               direction,
+               status,
+               placed_count,
+               delay.base_ms,
+               delay.tiredness_ms,
+               delay.effective_ms,
+               message);
+}
+
+static DelayInfo no_delay_info(void) {
+    DelayInfo delay = {-1, -1, -1};
+    return delay;
+}
+
+static DelayInfo apply_member_delay(
+    Config config,
+    int *tiredness_ms,
+    int team_id,
+    int member_index,
+    const char *direction,
+    int serial_number
+) {
+    DelayInfo delay;
+    char team_name = team_id == TEAM_A ? 'A' : 'B';
+
+    delay.base_ms = config.min_delay_ms +
+                    rand() % (config.max_delay_ms - config.min_delay_ms + 1);
+    delay.tiredness_ms = *tiredness_ms;
+    delay.effective_ms = delay.base_ms + delay.tiredness_ms;
+
+    if (delay.effective_ms > config.max_tired_delay_ms) {
+        delay.effective_ms = config.max_tired_delay_ms;
+    }
+
+    printf("[Team %c pid=%d] member %d %s serial %d: base_delay=%dms, tiredness=%dms, effective_delay=%dms\n",
+           team_name,
+           getpid(),
+           member_index,
+           direction,
+           serial_number,
+           delay.base_ms,
+           delay.tiredness_ms,
+           delay.effective_ms);
+
+    usleep((useconds_t)delay.effective_ms * 1000);
+    *tiredness_ms += config.tiredness_increment_ms;
+
+    return delay;
+}
+
+static void shuffle_serial_numbers(int serial_numbers[], int pieces_count) {
+    for (int i = 1; i <= pieces_count; i++) {
+        serial_numbers[i] = i;
+    }
+
+    for (int i = pieces_count; i > 1; i--) {
+        int j = (rand() % i) + 1;
+        int temp = serial_numbers[i];
+        serial_numbers[i] = serial_numbers[j];
+        serial_numbers[j] = temp;
+    }
 }
 
 // This function is called when a process receives SIGTERM.It allows the process to exit cleanly instead of stopping suddenly.
@@ -22,6 +123,7 @@ static void apply_delay(Config config, int fatigue_level) {
 static pid_t member_pids_global[100];
 static int member_count_global = 0;
 void handle_sigterm(int sig) {
+    (void)sig;
     printf("Process %d received SIGTERM. Cleaning up and exiting...\n", getpid());
 
     for (int i = 0; i < member_count_global; i++) {
@@ -69,7 +171,14 @@ static void close_unused_pipes(
 
 /************************************************************************** */
 
-void create_team_with_pipes(int team_id, int members_count, Config config, int result_fd) {
+void create_team_with_pipes(
+    int team_id,
+    int members_count,
+    Config config,
+    int round_number,
+    int result_fd,
+    int event_fd
+) {
 
     int pieces_count = config.pieces_count;
     // forward[i] connects member i to member i+1
@@ -90,14 +199,14 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
     
     member_count_global = members_count;
     for (int i = 0; i < members_count; i++) {
+        fflush(NULL);
         pid_t pid = fork();
 
         if (pid < 0) {
             perror("fork failed");
             exit(1);
         }
-            if (pid > 0) {
-            
+        if (pid > 0) {
             member_pids_global[i] = pid;
         }
 
@@ -108,10 +217,11 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
             Message msg;
 
             // Register clean termination handler.
+            member_count_global = 0;
             signal(SIGTERM, handle_sigterm);
 
             // Use process ID as random seed so each process gets different random values.
-            srand(getpid());
+            srand((unsigned int)(getpid() ^ (round_number << 8) ^ (team_id << 4)));
             int fatigue_level = 0;
             // Close all unnecessary pipe ends for this specific member process.
             close_unused_pipes(i, members_count, forward, backward);
@@ -121,36 +231,63 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
 
                 // placed[piece] = 1 means this piece was successfully placed in the house.
                 int placed[pieces_count + 1];
+                int serial_numbers[pieces_count + 1];
 
                 // Initialize all pieces as not placed.
                 for (int p = 0; p <= pieces_count; p++) {
                     placed[p] = 0;
                 }
 
-                int completed = 0;       // Number of successfully placed pieces
-                int blocked_piece = -1;  // A failed piece that cannot be chosen immediately again
+                shuffle_serial_numbers(serial_numbers, pieces_count);
+                printf("Team %c - Round %d serial numbers assigned to furniture pile.\n",
+                       team_name, round_number);
+                send_visual_event(event_fd, round_number, team_name, -1, 0, 0,
+                                  "NONE", "WAITING", 0,
+                                  no_delay_info(),
+                                  "New serial numbers assigned");
+
+                int completed = 0;
+                int blocked[pieces_count + 1];
+
+                /*
+                   blocked[piece] = 1 means this failed piece cannot be
+                   selected again until another piece is successfully placed.
+                */
+                for (int p = 0; p <= pieces_count; p++) {
+                    blocked[p] = 0;
+                }
 
                 // Keep trying until all furniture pieces are placed successfully.
                 while (completed < pieces_count) {
 
-                    apply_delay(config, fatigue_level);
-                    fatigue_level++;
-                    int piece;
+                    int physical_piece;
+                    int serial_number;
 
                     // Select a random piece that is not placed and not temporarily blocked.
                     do {
-                        piece = (rand() % pieces_count) + 1;
-                    } while (placed[piece] || piece == blocked_piece);
+                        physical_piece = (rand() % pieces_count) + 1;
+                    } while (placed[physical_piece] || blocked[physical_piece]);
+
+                    serial_number = serial_numbers[physical_piece];
 
                     // Prepare a message containing the selected piece.
                     msg.type = MSG_PIECE;
-                    msg.piece_id = piece;
+                    msg.piece_id = serial_number;
+                    msg.physical_id = physical_piece;
                     msg.direction = FORWARD;
                     msg.team_id = team_id;
-                    msg.round = 1;
+                    msg.round = round_number;
                     msg.status = FAILED;
 
-                    printf("Team %c - Source selected piece %d\n", team_name, piece);
+                    printf("Team %c - Source selected physical piece %d with serial %d\n",
+                           team_name, physical_piece, serial_number);
+
+                    DelayInfo delay = apply_member_delay(config, &fatigue_level, team_id,
+                                                         0, "FORWARD", serial_number);
+                    send_visual_event(event_fd, round_number, team_name, serial_number, 0, 1,
+                                      "FORWARD", "MOVING", completed,
+                                      delay,
+                                      "Source selected piece");
 
                     // Send the piece to member 1.
                     safe_write(forward[0][1], &msg, sizeof(msg));
@@ -158,22 +295,36 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     // Wait for the result coming back from the sink through backward pipes.
                     safe_read(backward[0][0], &msg, sizeof(msg));
 
-                    // If the sink accepted the piece, mark it as placed.
                     if (msg.status == SUCCESS) {
-                        printf("Team %c - Source got SUCCESS for piece %d\n",
-                               team_name, msg.piece_id);
+                        printf("Team %c - Source got SUCCESS for physical piece %d with serial %d\n",
+                               team_name, msg.physical_id, msg.piece_id);
 
-                        placed[msg.piece_id] = 1;
+                        placed[msg.physical_id] = 1;
                         completed++;
-                        blocked_piece = -1;
-                    }
 
-                    // If the sink rejected the piece, block it temporarily.
-                    else {
-                        printf("Team %c - Source got FAILED for piece %d\n",
-                               team_name, msg.piece_id);
+                        /*
+                           A successful move allows previously failed pieces
+                           to be tried again.
+                        */
+                        for (int p = 0; p <= pieces_count; p++) {
+                            blocked[p] = 0;
+                        }
+                    } else {
+                        printf("Team %c - Source got FAILED for physical piece %d with serial %d\n",
+                               team_name, msg.physical_id, msg.piece_id);
 
-                        blocked_piece = msg.piece_id;
+                        /*
+                           This failed piece should not be selected again
+                           until another piece is successfully placed.
+                        */
+                        blocked[msg.physical_id] = 1;
+
+                        DelayInfo delay = apply_member_delay(config, &fatigue_level, team_id,
+                                                             0, "RETURNING", msg.piece_id);
+                        send_visual_event(event_fd, round_number, team_name, msg.piece_id, 1, 0,
+                                          "RETURNING", "RETURNED_TO_SOURCE", completed,
+                                          delay,
+                                          "Rejected piece returned to source");
                     }
                 }
 
@@ -185,6 +336,10 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                 close(backward[0][0]);
 
                 printf("Team %c finished all pieces!\n", team_name);
+                send_visual_event(event_fd, round_number, team_name, -1, members_count - 1,
+                                  members_count - 1, "NONE", "ROUND_WIN", completed,
+                                  no_delay_info(),
+                                  "Team finished all furniture");
 
                 // Notify the round manager that this team finished first.
                 safe_write(result_fd, &team_id, sizeof(team_id));
@@ -202,21 +357,31 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     if (msg.type == MSG_STOP) {
                         break;
                     }
-                    apply_delay(config, fatigue_level);
-                    fatigue_level++;
+                    DelayInfo delay = apply_member_delay(config, &fatigue_level, team_id,
+                                                         i, "FORWARD", msg.piece_id);
 
-                    printf("Team %c - Sink received piece %d, expected %d\n",
+                    printf("Team %c - Sink received serial %d, expected %d\n",
                            team_name, msg.piece_id, expected_piece);
 
                     // If the piece is in the correct order, accept it.
                     if (msg.piece_id == expected_piece) {
                         msg.status = SUCCESS;
+                        send_visual_event(event_fd, round_number, team_name, msg.piece_id,
+                                          members_count - 1, members_count - 1,
+                                          "FORWARD", "ACCEPTED", expected_piece,
+                                          delay,
+                                          "Piece accepted at house");
                         expected_piece++;
                     }
 
                     // Otherwise, reject it.
                     else {
                         msg.status = FAILED;
+                        send_visual_event(event_fd, round_number, team_name, msg.piece_id,
+                                          members_count - 1, members_count - 1,
+                                          "RETURNING", "REJECTED", expected_piece - 1,
+                                          delay,
+                                          "Piece rejected at house");
                     }
 
                     // Send the result back toward the source.
@@ -245,11 +410,15 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                         close(backward[i - 1][1]);
                         break;
                     }
-                    apply_delay(config, fatigue_level);
-                    fatigue_level++;
+                    DelayInfo delay = apply_member_delay(config, &fatigue_level, team_id,
+                                                         i, "FORWARD", msg.piece_id);
 
-                    printf("Team %c - Member %d passed piece %d forward\n",
+                    printf("Team %c - Member %d passed serial %d forward\n",
                            team_name, i, msg.piece_id);
+                    send_visual_event(event_fd, round_number, team_name, msg.piece_id, i, i + 1,
+                                      "FORWARD", "MOVING", -1,
+                                      delay,
+                                      "Piece passed forward");
 
                     // Pass the piece to the next member.
                     safe_write(forward[i][1], &msg, sizeof(msg));
@@ -257,8 +426,16 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
                     // Wait for the result coming back from the next member.
                     safe_read(backward[i][0], &msg, sizeof(msg));
 
-                    printf("Team %c - Member %d passed result back for piece %d\n",
+                    printf("Team %c - Member %d passed result back for serial %d\n",
                            team_name, i, msg.piece_id);
+                    if (msg.status == FAILED) {
+                        delay = apply_member_delay(config, &fatigue_level, team_id,
+                                                   i, "RETURNING", msg.piece_id);
+                        send_visual_event(event_fd, round_number, team_name, msg.piece_id,
+                                          i + 1, i, "RETURNING", "MOVING", -1,
+                                          delay,
+                                          "Rejected piece passed backward");
+                    }
 
                     // Pass the result back to the previous member.
                     safe_write(backward[i - 1][1], &msg, sizeof(msg));
@@ -271,14 +448,14 @@ void create_team_with_pipes(int team_id, int members_count, Config config, int r
     }
 
     // Parent team manager closes all pipe ends after creating member processes.
-        for (int j = 0; j < members_count - 1; j++) {
-            close(forward[j][0]);
-            close(forward[j][1]);
-            close(backward[j][0]);
-            close(backward[j][1]);
-        }
+    for (int j = 0; j < members_count - 1; j++) {
+        close(forward[j][0]);
+        close(forward[j][1]);
+        close(backward[j][0]);
+        close(backward[j][1]);
+    }
 
     for (int i = 0; i < members_count; i++) {
-    wait(NULL);
-}
+        wait(NULL);
+    }
 }
