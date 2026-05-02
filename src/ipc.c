@@ -20,7 +20,22 @@ int safe_write(int fd, const void *data, size_t size) {
     while (total_written < size) {
         ssize_t written = write(fd, buffer + total_written, size - total_written);
 
-        if (written <= 0) {
+        if (written < 0) {
+            if (errno == EINTR) {
+                if (terminate_flag) {
+                    return -1;
+                }
+                continue;
+            }
+
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EPIPE) {
+                return -1;
+            }
+
+            return -1;
+        }
+
+        if (written == 0) {
             return -1;
         }
 
@@ -38,7 +53,18 @@ int safe_read(int fd, void *data, size_t size) {
     while (total_read < size) {
         ssize_t bytes_read = read(fd, buffer + total_read, size - total_read);
 
-        if (bytes_read <= 0) {
+        if (bytes_read < 0) {
+            if (errno == EINTR) {
+                if (terminate_flag) {
+                    return -1;
+                }
+                continue;
+            }
+
+            return -1;
+        }
+
+        if (bytes_read == 0) {
             return -1;
         }
 
@@ -69,12 +95,18 @@ int open_fifo_read(const char *fifo_path) {
     return fd;
 }
 
-/* Opens FIFO for writing. */
+/* Opens FIFO for writing without blocking the program. */
 int open_fifo_write(const char *fifo_path) {
-    int fd = open(fifo_path, O_WRONLY);
+    int fd = open(fifo_path, O_WRONLY | O_NONBLOCK);
+
     if (fd == -1) {
-        perror("open FIFO write failed");
+        if (errno == ENXIO) {
+            printf("[INFO] No FIFO reader connected. Continuing without FIFO monitor.\n");
+        } else {
+            perror("open FIFO write failed");
+        }
     }
+
     return fd;
 }
 
@@ -117,21 +149,25 @@ void close_pipe(int pipe_fd[2]) {
 void signal_handler(int sig) {
     if (sig == SIGTERM) {
         terminate_flag = 1;
-        printf("[SIGNAL] SIGTERM received → terminating\n");
     } 
     else if (sig == SIGUSR1) {
         start_flag = 1;
-        printf("[SIGNAL] SIGUSR1 received → start round\n");
     } 
     else if (sig == SIGUSR2) {
         reset_flag = 1;
-        printf("[SIGNAL] SIGUSR2 received → reset round\n");
     }
 }
 
 /* Registers signal handlers. */
 void setup_signal_handlers(void) {
-    signal(SIGTERM, signal_handler);
-    signal(SIGUSR1, signal_handler);
-    signal(SIGUSR2, signal_handler);
+    struct sigaction sa;
+
+    sa.sa_handler = signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);
+    sigaction(SIGUSR2, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
 }

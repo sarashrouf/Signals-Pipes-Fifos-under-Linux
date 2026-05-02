@@ -5,3 +5,5 @@ wins_required=2
 min_delay_ms=100
 max_delay_ms=500
 delay_increase_ms=20
+tiredness_increment_ms=20
+max_tired_delay_ms=2000

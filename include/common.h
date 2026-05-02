@@ -20,6 +20,9 @@
 #define MSG_PIECE 1 // indicates a message about a piece being moved
 #define MSG_STOP 2 // indicates a message to stop the process (end of round)
 
+#define MAX_TEAM_MEMBERS 100
+#define MAX_PIECES 100000
+
 
 typedef struct {
     int teamA_members; // number of members in Team A
@@ -29,6 +32,8 @@ typedef struct {
     int min_delay_ms; // minimum delay in milliseconds for processing a piece
     int max_delay_ms; // maximum delay in milliseconds for processing a piece
     int delay_increase_ms; // Increase in fatigue over time
+    int tiredness_increment_ms; // fatigue added after each member handles furniture
+    int max_tired_delay_ms; // cap for delay after tiredness is added
 } Config;
 
 
@@ -42,7 +47,8 @@ typedef struct {
 
 typedef struct {
     int type;       // MSG_PIECE or MSG_STOP
-    int piece_id; // ID of the piece being moved (1 to pieces_count)
+    int piece_id; // serial number assigned to the furniture piece
+    int physical_id; // physical piece selected from the pile
     int direction; // FORWARD or BACKWARD
     int team_id; // number of the team (TEAM_A or TEAM_B)
     int round; // current round number
