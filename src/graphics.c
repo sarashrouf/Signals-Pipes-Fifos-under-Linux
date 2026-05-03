@@ -286,13 +286,7 @@ static void draw_house(float x, float y, int team, int placed, int flash_status,
     draw_rectangle(x - 1.4f, y - 4.8f, x + 1.4f, y - 0.8f);
     draw_outline_rectangle(x - 5.0f, y - 4.8f, x + 5.0f, y + 4.8f);
 
-    int visible_blocks = placed < 10 ? placed : 10;
-    for (int i = 0; i < visible_blocks; i++) {
-        float bx = x - 4.2f + (float)(i % 5) * 1.7f;
-        float by = y - 3.8f + (float)(i / 5) * 1.4f;
-        glColor3f(0.18f, 0.65f, 0.32f);
-        draw_rectangle(bx, by, bx + 1.2f, by + 0.8f);
-    }
+    (void)placed;
 
     if (flash_time > 0.0f && flash_status == 1) {
         glColor3f(0.0f, 0.62f, 0.18f);
