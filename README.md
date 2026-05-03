@@ -249,6 +249,18 @@ Notes:
 - `delay_increase_ms` controls how much tiredness increases after members handle furniture.
 
 ---
+## OpenMP Usage
+
+OpenMP was used to parallelize safe initialization/reset loops, such as resetting the `placed` and `blocked` arrays for furniture pieces.
+
+These loops are safe to parallelize because each iteration writes to a different array index, so there is no shared-index conflict.
+
+OpenMP is enabled only for larger inputs using:
+
+```c
+#pragma omp parallel for if(pieces_count > 1000)
+
+--- 
 
 ## How to Compile & Run
 

@@ -5,7 +5,9 @@
 #include <sys/wait.h>
 #include <stdarg.h>
 #include <string.h>
-
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "../include/common.h"
 #include "../include/team.h"
 #include "../include/ipc.h"
@@ -232,8 +234,9 @@ void create_team_with_pipes(
                 // placed[piece] = 1 means this piece was successfully placed in the house.
                 int placed[pieces_count + 1];
                 int serial_numbers[pieces_count + 1];
-
-                // Initialize all pieces as not placed.
+            // OpenMP is used here to parallelize initialization of the placed array.
+            // This is safe because each loop iteration writes to a different index.
+                #pragma omp parallel for if(pieces_count > 1000)
                 for (int p = 0; p <= pieces_count; p++) {
                     placed[p] = 0;
                 }
@@ -250,12 +253,13 @@ void create_team_with_pipes(
                 int blocked[pieces_count + 1];
 
                 /*
-                   blocked[piece] = 1 means this failed piece cannot be
-                   selected again until another piece is successfully placed.
+                OpenMP is used to reset the blocked array in parallel.
+                Each thread updates a separate index, so there is no race condition.
                 */
+                #pragma omp parallel for if(pieces_count > 1000)
                 for (int p = 0; p <= pieces_count; p++) {
                     blocked[p] = 0;
-                }
+                    }
 
                 // Keep trying until all furniture pieces are placed successfully.
                 while (completed < pieces_count) {
@@ -306,6 +310,7 @@ void create_team_with_pipes(
                            A successful move allows previously failed pieces
                            to be tried again.
                         */
+                        #pragma omp parallel for if(pieces_count > 1000)
                         for (int p = 0; p <= pieces_count; p++) {
                             blocked[p] = 0;
                         }

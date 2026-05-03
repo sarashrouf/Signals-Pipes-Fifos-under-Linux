@@ -1,5 +1,5 @@
 CC=gcc
-CFLAGS=-Wall -Wextra -g -Iinclude
+CFLAGS=-Wall -Wextra -g -Iinclude -fopenmp
 CORE_SRC=src/main.c src/team.c src/ipc.c
 
 .PHONY: all clean
